@@ -421,7 +421,14 @@ function parseHTMLSource(htmlSrc){
   if(cur)parts.push({t:cur,b:bold});
   let full='';
   for(const p of parts)full+=p.b?'\x01'+p.t+'\x02':p.t;
-  const lines=full.split('\n');
+  // La negrita puede abarcar varias líneas: se re-abre en cada línea para no perderla
+  let _open=false;
+  const lines=full.split('\n').map(l=>{
+    let r=(_open?'\x01':'')+l;
+    for(const ch of l){if(ch==='\x01')_open=true;else if(ch==='\x02')_open=false;}
+    if(_open)r+='\x02';
+    return r;
+  });
   let html='',seen=false;
   for(const raw of lines){
     const plain=raw.replace(/\x01|\x02/g,'').trim();
@@ -500,10 +507,42 @@ function detectLayout(cf,fun,gap,cloneOf){
   return{type:'3col'};
 }
 
+
+/* ── Extrae un bloque (A o B) conservando las negritas del Sheets ── */
+function blockH(h,letter){
+  if(!h)return null;
+  const lines=[];let cur='',bold=false,i=0;
+  function push(){if(bold)cur+='\x02';lines.push(cur);cur=bold?'\x01':'';}
+  while(i<h.length){
+    if(h[i]==='<'){
+      const end=h.indexOf('>',i);
+      if(end===-1){cur+=h[i];i++;continue;}
+      const tag=h.slice(i,end+1).toLowerCase();
+      if(tag==='<b>'||tag.startsWith('<b ')){bold=true;cur+='\x01';}
+      else if(tag==='</b>'){bold=false;cur+='\x02';}
+      else if(tag.startsWith('<br'))push();
+      i=end+1;
+    }else{cur+=h[i];i++;}
+  }
+  lines.push(cur);
+  const plain=l=>l.replace(/\x01|\x02/g,'').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim();
+  const other=letter==='A'?'B':'A';
+  const reS=new RegExp('^'+letter+'[\\.\\s]','i'),reO=new RegExp('^'+other+'[\\.\\s]','i');
+  let cap=false;const out=[];
+  for(const l of lines){
+    const t=plain(l);
+    if(!cap){if(reS.test(t)){cap=true;out.push(l);}}
+    else{if(reO.test(t))break;out.push(l);}
+  }
+  if(!out.length)return null;
+  return out.join('\x03').replace(/\x01/g,'<b>').replace(/\x02/g,'</b>').replace(/\x03/g,'<br>');
+}
+
 /* ── BUILD DAY HTML ── */
 function buildDay(name,date,cf,fun,gap,cloneOf,cfH,funH,gapH){
   const texts=[cf,fun,gap],hArr=[cfH,funH,gapH];
   const L=detectLayout(cf,fun,gap,cloneOf);
+  const AH=i=>blockH(hArr[i],'A'),BH=i=>blockH(hArr[i],'B');
 
   function w(i,t,h){return'<div class="wod-text">'+fmtWOD(t,h)+'</div>';}
   function col(style,content){return'<div class="disc-col" style="'+style+'">'+content+'</div>';}
@@ -532,18 +571,18 @@ function buildDay(name,date,cf,fun,gap,cloneOf,cfH,funH,gapH){
     hdrs='<div class="disc-headers" style="grid-template-columns:1fr 1fr 1fr;">'+DISC.map(d=>'<div class="disc-hdr">'+d+'</div>').join('')+'</div>';
     const allBEmpty=L.bBlocks.every(b=>!b||!b.trim());
     if(allBEmpty){
-      body='<div class="disc-body" style="grid-template-columns:1fr;">'+col('grid-column:span 3',w(0,L.sharedA,null))+'</div>';
+      body='<div class="disc-body" style="grid-template-columns:1fr;">'+col('grid-column:span 3',w(0,L.sharedA,AH(L.shared?L.shared[0]:0)))+'</div>';
     }else{
-      body='<div style="display:flex;flex-direction:column;flex:1;min-height:0;"><div class="shared-row">'+w(0,L.sharedA,null)+'</div><div class="disc-body" style="grid-template-columns:1fr 1fr 1fr;border-top:1px solid var(--div);">'+L.bBlocks.map((b,i)=>col('',w(i,b,null))).join('')+'</div></div>';
+      body='<div style="display:flex;flex-direction:column;flex:1;min-height:0;"><div class="shared-row">'+w(0,L.sharedA,AH(L.shared?L.shared[0]:0))+'</div><div class="disc-body" style="grid-template-columns:1fr 1fr 1fr;border-top:1px solid var(--div);">'+L.bBlocks.map((b,i)=>col('',w(i,b,BH(i)))).join('')+'</div></div>';
     }
 
   }else if(L.type==='sharedA2'){
     const sd=L.shared,si=L.solo;
     hdrs='<div class="disc-headers" style="grid-template-columns:1fr 1fr 1fr;">'+DISC.map(d=>'<div class="disc-hdr">'+d+'</div>').join('')+'</div>';
     if(sd[0]===0&&sd[1]===1){
-      body='<div style="display:grid;grid-template-columns:2fr 1fr;flex:1;min-height:0;"><div style="display:flex;flex-direction:column;"><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedA,null)+'</div><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-top:1px solid var(--div);">'+col('',w(0,L.bBlocks[0],null))+col('',w(1,L.bBlocks[1],null))+'</div></div>'+col('border-left:1px solid var(--div)',w(2,texts[2],hArr[2]))+'</div>';
+      body='<div style="display:grid;grid-template-columns:2fr 1fr;flex:1;min-height:0;"><div style="display:flex;flex-direction:column;"><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedA,AH(L.shared?L.shared[0]:0))+'</div><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-top:1px solid var(--div);">'+col('',w(0,L.bBlocks[0],BH(0)))+col('',w(1,L.bBlocks[1],BH(1)))+'</div></div>'+col('border-left:1px solid var(--div)',w(2,texts[2],hArr[2]))+'</div>';
     }else if(sd[0]===1&&sd[1]===2){
-      body='<div style="display:grid;grid-template-columns:1fr 2fr;flex:1;min-height:0;">'+col('border-right:1px solid var(--div)',w(0,texts[0],hArr[0]))+'<div style="display:flex;flex-direction:column;"><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedA,null)+'</div><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-top:1px solid var(--div);">'+col('',w(1,L.bBlocks[1],null))+col('',w(2,L.bBlocks[2],null))+'</div></div></div>';
+      body='<div style="display:grid;grid-template-columns:1fr 2fr;flex:1;min-height:0;">'+col('border-right:1px solid var(--div)',w(0,texts[0],hArr[0]))+'<div style="display:flex;flex-direction:column;"><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedA,AH(L.shared?L.shared[0]:0))+'</div><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-top:1px solid var(--div);">'+col('',w(1,L.bBlocks[1],BH(1)))+col('',w(2,L.bBlocks[2],BH(2)))+'</div></div></div>';
     }else{
       body='<div class="disc-body" style="grid-template-columns:1fr 1fr 1fr;">'+texts.map((t,i)=>col('',w(i,t,hArr[i]))).join('')+'</div>';
     }
@@ -553,9 +592,9 @@ function buildDay(name,date,cf,fun,gap,cloneOf,cfH,funH,gapH){
     hdrs='<div class="disc-headers" style="grid-template-columns:1fr 1fr 1fr;">'+DISC.map(d=>'<div class="disc-hdr">'+d+'</div>').join('')+'</div>';
     const allAEmpty=L.aBlocks.every(a=>!a||!a.trim());
     if(allAEmpty){
-      body='<div style="display:flex;flex-direction:column;flex:1;min-height:0;"><div class="shared-row">'+w(0,L.sharedB,null)+'</div></div>';
+      body='<div style="display:flex;flex-direction:column;flex:1;min-height:0;"><div class="shared-row">'+w(0,L.sharedB,BH(L.shared?L.shared[0]:0))+'</div></div>';
     }else{
-      body='<div style="display:flex;flex-direction:column;flex:1;min-height:0;"><div class="disc-body" style="grid-template-columns:1fr 1fr 1fr;border-bottom:1px solid var(--div);">'+L.aBlocks.map((a,i)=>col('',w(i,a,null))).join('')+'</div><div class="shared-row">'+w(0,L.sharedB,null)+'</div></div>';
+      body='<div style="display:flex;flex-direction:column;flex:1;min-height:0;"><div class="disc-body" style="grid-template-columns:1fr 1fr 1fr;border-bottom:1px solid var(--div);">'+L.aBlocks.map((a,i)=>col('',w(i,a,AH(i)))).join('')+'</div><div class="shared-row">'+w(0,L.sharedB,BH(L.shared?L.shared[0]:0))+'</div></div>';
     }
 
   }else if(L.type==='sharedB2'){
@@ -564,13 +603,13 @@ function buildDay(name,date,cf,fun,gap,cloneOf,cfH,funH,gapH){
     hdrs='<div class="disc-headers" style="grid-template-columns:1fr 1fr 1fr;">'+DISC.map(d=>'<div class="disc-hdr">'+d+'</div>').join('')+'</div>';
     if(sd[0]===0&&sd[1]===1){
       // CF y FUN comparten B, GAP es solo
-      body='<div style="display:grid;grid-template-columns:2fr 1fr;flex:1;min-height:0;"><div style="display:flex;flex-direction:column;"><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-bottom:1px solid var(--div);">'+col('',w(0,L.aBlocks[0],null))+col('',w(1,L.aBlocks[1],null))+'</div><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedB,null)+'</div></div>'+col('border-left:1px solid var(--div)',w(2,texts[2],hArr[2]))+'</div>';
+      body='<div style="display:grid;grid-template-columns:2fr 1fr;flex:1;min-height:0;"><div style="display:flex;flex-direction:column;"><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-bottom:1px solid var(--div);">'+col('',w(0,L.aBlocks[0],AH(0)))+col('',w(1,L.aBlocks[1],AH(1)))+'</div><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedB,BH(L.shared?L.shared[0]:0))+'</div></div>'+col('border-left:1px solid var(--div)',w(2,texts[2],hArr[2]))+'</div>';
     }else if(sd[0]===1&&sd[1]===2){
       // FUN y GAP comparten B, CF es solo
-      body='<div style="display:grid;grid-template-columns:1fr 2fr;flex:1;min-height:0;">'+col('border-right:1px solid var(--div)',w(0,texts[0],hArr[0]))+'<div style="display:flex;flex-direction:column;"><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-bottom:1px solid var(--div);">'+col('',w(1,L.aBlocks[1],null))+col('',w(2,L.aBlocks[2],null))+'</div><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedB,null)+'</div></div></div>';
+      body='<div style="display:grid;grid-template-columns:1fr 2fr;flex:1;min-height:0;">'+col('border-right:1px solid var(--div)',w(0,texts[0],hArr[0]))+'<div style="display:flex;flex-direction:column;"><div style="display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0;border-bottom:1px solid var(--div);">'+col('',w(1,L.aBlocks[1],AH(1)))+col('',w(2,L.aBlocks[2],AH(2)))+'</div><div class="shared-row" style="flex-shrink:0;">'+w(0,L.sharedB,BH(L.shared?L.shared[0]:0))+'</div></div></div>';
     }else if(sd[0]===0&&sd[1]===2){
       // CF y GAP comparten B, FUN es solo
-      body='<div style="display:grid;grid-template-columns:1fr 1fr 1fr;flex:1;min-height:0;"><div style="display:flex;flex-direction:column;"><div style="flex:1;display:flex;align-items:center;justify-content:center;padding:14px 18px;border-bottom:1px solid var(--div);">'+w(0,L.aBlocks[0],null)+'</div><div class="shared-row" style="flex-shrink:0;border-top:none;">'+w(0,L.sharedB,null)+'</div></div>'+col('border-left:1px solid var(--div);border-right:1px solid var(--div)',w(1,texts[1],hArr[1]))+'<div style="display:flex;flex-direction:column;"><div style="flex:1;display:flex;align-items:center;justify-content:center;padding:14px 18px;border-bottom:1px solid var(--div);">'+w(2,L.aBlocks[2],null)+'</div><div class="shared-row" style="flex-shrink:0;border-top:none;">'+w(0,L.sharedB,null)+'</div></div></div>';
+      body='<div style="display:grid;grid-template-columns:1fr 1fr 1fr;flex:1;min-height:0;"><div style="display:flex;flex-direction:column;"><div style="flex:1;display:flex;align-items:center;justify-content:center;padding:14px 18px;border-bottom:1px solid var(--div);">'+w(0,L.aBlocks[0],AH(0))+'</div><div class="shared-row" style="flex-shrink:0;border-top:none;">'+w(0,L.sharedB,BH(L.shared?L.shared[0]:0))+'</div></div>'+col('border-left:1px solid var(--div);border-right:1px solid var(--div)',w(1,texts[1],hArr[1]))+'<div style="display:flex;flex-direction:column;"><div style="flex:1;display:flex;align-items:center;justify-content:center;padding:14px 18px;border-bottom:1px solid var(--div);">'+w(2,L.aBlocks[2],AH(2))+'</div><div class="shared-row" style="flex-shrink:0;border-top:none;">'+w(0,L.sharedB,BH(L.shared?L.shared[0]:0))+'</div></div></div>';
     }else{
       body='<div class="disc-body" style="grid-template-columns:1fr 1fr 1fr;">'+texts.map((t,i)=>col('',w(i,t,hArr[i]))).join('')+'</div>';
     }
