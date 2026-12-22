@@ -372,13 +372,27 @@ function resolveDay(day){
     return out.join('\n');
   }
 
+  // Celda que mezcla texto propio con líneas IDEM: reemplaza cada IDEM por el bloque original CON su formato
+  function mixedH(h){
+    const out=[];
+    for(const l of htmlLines(h)){
+      const t=plainOfH(l);
+      const mf=t.match(IDEM_FULL_RE);
+      if(mf){const src=origH[dmap[mf[1].toLowerCase()]];if(src)out.push(...htmlLines(src));continue;}
+      const m=t.match(IDEM_RE);
+      if(m){const src=origH[dmap[m[2].toLowerCase()]];const bl=src?blockLines(src,m[1].toUpperCase()):null;if(bl)out.push(...bl);continue;}
+      out.push(l);
+    }
+    return out.length?out.join('<br>'):null;
+  }
+
   function resolveH(h,key,resolvedText){
     if(!resolvedText||!resolvedText.trim())return null;
     const cs=cloneOf[key];
     if(cs)return origH[cs]||null;
     if(!h)return null;
     if(!/IDEM/i.test(h))return h;
-    return null;
+    return mixedH(h);
   }
 
   const cfR=resolveText(orig.cf);
@@ -508,34 +522,41 @@ function detectLayout(cf,fun,gap,cloneOf){
 }
 
 
-/* ── Extrae un bloque (A o B) conservando las negritas del Sheets ── */
-function blockH(h,letter){
-  if(!h)return null;
+/* ── Líneas de una celda como HTML (negritas conservadas, incluso si abarcan varias líneas) ── */
+function htmlLines(h){
+  if(!h)return[];
   const lines=[];let cur='',bold=false,i=0;
-  function push(){if(bold)cur+='\x02';lines.push(cur);cur=bold?'\x01':'';}
+  function push(){if(bold)cur+='</b>';lines.push(cur);cur=bold?'<b>':'';}
   while(i<h.length){
     if(h[i]==='<'){
       const end=h.indexOf('>',i);
       if(end===-1){cur+=h[i];i++;continue;}
       const tag=h.slice(i,end+1).toLowerCase();
-      if(tag==='<b>'||tag.startsWith('<b ')){bold=true;cur+='\x01';}
-      else if(tag==='</b>'){bold=false;cur+='\x02';}
+      if(tag==='<b>'||tag.startsWith('<b ')){bold=true;cur+='<b>';}
+      else if(tag==='</b>'){bold=false;cur+='</b>';}
       else if(tag.startsWith('<br'))push();
       i=end+1;
     }else{cur+=h[i];i++;}
   }
   lines.push(cur);
-  const plain=l=>l.replace(/\x01|\x02/g,'').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim();
+  return lines;
+}
+function plainOfH(l){return l.replace(/<[^>]*>/g,'').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim();}
+function blockLines(h,letter){
   const other=letter==='A'?'B':'A';
   const reS=new RegExp('^'+letter+'[\\.\\s]','i'),reO=new RegExp('^'+other+'[\\.\\s]','i');
   let cap=false;const out=[];
-  for(const l of lines){
-    const t=plain(l);
+  for(const l of htmlLines(h)){
+    const t=plainOfH(l);
     if(!cap){if(reS.test(t)){cap=true;out.push(l);}}
     else{if(reO.test(t))break;out.push(l);}
   }
-  if(!out.length)return null;
-  return out.join('\x03').replace(/\x01/g,'<b>').replace(/\x02/g,'</b>').replace(/\x03/g,'<br>');
+  return out.length?out:null;
+}
+function blockH(h,letter){
+  if(!h)return null;
+  const bl=blockLines(h,letter);
+  return bl?bl.join('<br>'):null;
 }
 
 /* ── BUILD DAY HTML ── */
